@@ -1,7 +1,8 @@
+using System.Globalization;
 using System.Text.Json;
 
 internal sealed record BackupNotice(string Title, string BackupName, string Result, int Priority, string Tag,
-    string? SizeSummary = null)
+    string? SizeSummary = null, DateTimeOffset? CompletedAt = null)
 {
     private static readonly string[] SizeUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
 
@@ -42,15 +43,15 @@ internal sealed record BackupNotice(string Title, string BackupName, string Resu
         };
 
         var name = NormalizeBackupName(Read(extra, "backup-name"));
-        string? sizeSummary = null;
-        if (result == "SUCCESS")
-        {
-            var localSize = FormatSize(Field(data, "SizeOfExaminedFiles"));
-            var remoteSize = FormatSize(Field(Field(data, "BackendStatistics"), "KnownFileSize"));
-            sizeSummary = $"Local source: {localSize} · Remote stored: {remoteSize}";
-        }
+        var localSize = FormatSize(Field(data, "SizeOfExaminedFiles"));
+        var remoteSize = FormatSize(Field(Field(data, "BackendStatistics"), "KnownFileSize"));
+        var sizeSummary = result == "SUCCESS" || localSize is not null || remoteSize is not null
+            ? $"Local source: {localSize ?? "unavailable"} · Remote stored: {remoteSize ?? "unavailable"}"
+            : null;
+        DateTimeOffset? completedAt = DateTimeOffset.TryParse(Read(data, "EndTime"), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var endTime) && endTime != DateTimeOffset.MinValue ? endTime : null;
 
-        return new BackupNotice($"Duplicati backup {status}", name, result, priority, tag, sizeSummary);
+        return new BackupNotice($"Duplicati backup {status}", name, result, priority, tag, sizeSummary, completedAt);
     }
 
     public static BackupNotice? FromActivityReport(JsonElement report)
@@ -63,10 +64,10 @@ internal sealed record BackupNotice(string Title, string BackupName, string Resu
         return new BackupNotice("Duplicati backup started", name, "STARTED", 2, "arrow_forward");
     }
 
-    private static string FormatSize(JsonElement field)
+    private static string? FormatSize(JsonElement field)
     {
         if (field.ValueKind != JsonValueKind.Number || !field.TryGetInt64(out var bytes) || bytes < 0)
-            return "unavailable";
+            return null;
 
         decimal size = bytes;
         var unit = 0;

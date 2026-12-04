@@ -37,7 +37,8 @@ internal sealed class BridgeSettings
         return new Dictionary<string, string>
         {
             ["reportingurl"] = reportUrl.Uri.AbsoluteUri,
-            ["activityurl"] = activityUrl
+            ["activityurl"] = activityUrl,
+            ["dashboardurl"] = PublicUrl.AbsoluteUri
         };
     }
 

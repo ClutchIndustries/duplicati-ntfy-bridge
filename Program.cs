@@ -5,11 +5,8 @@ using Microsoft.Extensions.Logging.Console;
 const string activityLogCategory = "DuplicatiBridge.Activity";
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.ClearProviders();
-builder.Logging.AddSimpleConsole(options =>
-{
-    options.SingleLine = true;
-    options.ColorBehavior = LoggerColorBehavior.Disabled;
-});
+builder.Logging.AddConsole(options => options.FormatterName = BridgeConsoleFormatter.FormatterName)
+    .AddConsoleFormatter<BridgeConsoleFormatter, ConsoleFormatterOptions>();
 builder.Logging.AddFilter((category, level) => level >= LogLevel.Warning ||
     category == activityLogCategory && level == LogLevel.Information);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024 * 1024);
@@ -25,8 +22,18 @@ var app = builder.Build();
 var activityLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(activityLogCategory);
 var clientsConfig = app.Services.GetRequiredService<ClientConfiguration>();
 app.Lifetime.ApplicationStarted.Register(() => activityLog.LogInformation("Duplicati ntfy bridge started."));
-var console = new ConsoleConnection(settings, clientsConfig, activityLog);
+var clientStatus = new ClientStatusPage();
+var console = new ConsoleConnection(settings, clientsConfig, clientStatus, activityLog);
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+
+app.MapGet("/app/machines", (HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var configuration = clientsConfig.Current;
+    return configuration.Instances is { } instances
+        ? Results.Content(clientStatus.Render(instances.Keys), "text/html; charset=utf-8")
+        : Results.Problem("Client configuration is unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
+});
 
 app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpRequest request, IHttpClientFactory clients) =>
 {
@@ -110,7 +117,10 @@ async Task<IResult> HandleReportAsync(string? instance, HttpRequest request, IHt
     if (notice is null)
         return Results.NoContent();
 
-    var sizeSummary = notice.SizeSummary;
+    if (!isActivity)
+        clientStatus.RecordBackup(source.DisplayName, notice);
+
+    var sizeSummary = notice.Result == "SUCCESS" ? notice.SizeSummary : null;
     activityLog.Log(notice.LogLevel, "Backup {Outcome} for {Instance} / {BackupName} ({Result}).{SizeDetails}",
         notice.Outcome, source.DisplayName, notice.BackupName, notice.Result,
         sizeSummary is null ? "" : $" {sizeSummary}");

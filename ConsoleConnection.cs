@@ -10,16 +10,19 @@ internal sealed class ConsoleConnection
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly BridgeSettings settings;
     private readonly ClientConfiguration clientsConfig;
+    private readonly ClientStatusPage clientStatus;
     private readonly ILogger logger;
     private readonly ConcurrentDictionary<string, string> settingsAcknowledged = new(StringComparer.Ordinal);
     private readonly string privateKeyPem;
     private readonly string publicKey;
     private readonly string publicKeyHash;
 
-    public ConsoleConnection(BridgeSettings settings, ClientConfiguration clientsConfig, ILogger logger)
+    public ConsoleConnection(BridgeSettings settings, ClientConfiguration clientsConfig, ClientStatusPage clientStatus,
+        ILogger logger)
     {
         this.settings = settings;
         this.clientsConfig = clientsConfig;
+        this.clientStatus = clientStatus;
         this.logger = logger;
         privateKeyPem = LoadOrCreatePrivateKey(settings.ConsoleKeyPath);
         using var rsa = OpenPrivateKey();
@@ -138,8 +141,11 @@ internal sealed class ConsoleConnection
                     continue;
 
                 if (message.Type == "ping")
+                {
+                    clientStatus.RecordHeartbeat(source.DisplayName);
                     await SendEncryptedAsync(socket, new Envelope("server", auth.From, "pong", message.MessageId, null, null),
                         clientKey, timeout.Token);
+                }
                 else if (message.Type == "control" && settingsMessageId is not null && message.MessageId == settingsMessageId)
                 {
                     settingsMessageId = null;
