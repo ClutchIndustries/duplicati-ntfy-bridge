@@ -1,6 +1,8 @@
 # Duplicati ntfy bridge
 
-Enroll a Duplicati Server or TrayIcon instance through **Connect to Console** to send backup results to a self-hosted ntfy topic. The bridge provisions Duplicati's built-in JSON reporting URL at enrollment. It maintains the console connection for authentication and heartbeats. Alerts include the configured instance name and backup name. Warnings and failures have higher priority than successful runs.
+Enroll a Duplicati Server or TrayIcon instance through **Connect to Console** to send registration and backup notifications to a self-hosted ntfy topic. The bridge provisions Duplicati's JSON report and activity URLs at enrollment. It maintains the console connection for authentication and heartbeats. Notifications include the configured instance name and, for backup reports, the backup name. Backup starts and successes use low priority, failures use urgent priority, and registrations, warnings, and interruptions use default priority.
+
+Backup starts also appear in the bridge's console log. Successful backups include the size of the local files Duplicati examined and the total size of known backup volumes at the destination in both ntfy and the console log.
 
 ## Deploy in Coolify
 
@@ -38,4 +40,6 @@ https://duplicati.app.clutchfrontier.com/remotecontrol/register?token=<api-key>
 
 For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Duplicati to the returned `settings.reportingurl`. That URL puts the report token in the username field with an empty password. Duplicati 2.4.1.2 sends it using HTTP Basic authentication. Clients that lack Basic support can use `https://<bridge>/reports?token=<report-token>`. The bridge derives the report token from the enrollment key. [Duplicati report sender source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/SendHttpMessage.cs#L326-L348)
 
-Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its variable and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured report URL.
+For backup-start alerts on an already enrolled or manually configured client, set `http-report-status-url` in Duplicati to the returned `settings.activityurl`. Treat this URL as a credential. [Duplicati HTTP status reporting source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/HttpReportStatus.cs#L360-L384)
+
+Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its variable and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured URLs.

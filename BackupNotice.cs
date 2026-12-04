@@ -1,12 +1,20 @@
 using System.Text.Json;
 
-internal sealed record BackupNotice(string Title, string BackupName, string Result, int Priority, string Tag)
+internal sealed record BackupNotice(string Title, string BackupName, string Result, int Priority, string Tag,
+    string? SizeSummary = null)
 {
-    public bool Succeeded => Result is "SUCCESS" or "WARNING";
+    private static readonly string[] SizeUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+
+    public string Outcome => Result switch
+    {
+        "STARTED" => "started",
+        "SUCCESS" or "WARNING" => "succeeded",
+        _ => "failed"
+    };
 
     public LogLevel LogLevel => Result switch
     {
-        "SUCCESS" => LogLevel.Information,
+        "STARTED" or "SUCCESS" => LogLevel.Information,
         "ERROR" or "FATAL" => LogLevel.Error,
         _ => LogLevel.Warning
     };
@@ -26,19 +34,58 @@ internal sealed record BackupNotice(string Title, string BackupName, string Resu
 
         var (status, priority, tag) = result switch
         {
-            "SUCCESS" => ("completed", 3, "white_check_mark"),
-            "WARNING" => ("completed with warnings", 4, "warning"),
+            "SUCCESS" => ("completed", 2, "white_check_mark"),
+            "WARNING" => ("completed with warnings", 3, "warning"),
             "ERROR" or "FATAL" => ("failed", 5, "x"),
-            "INTERRUPTED" => ("interrupted", 4, "warning"),
+            "INTERRUPTED" => ("interrupted", 3, "warning"),
             _ => throw new JsonException("Missing or unsupported backup report status.")
         };
 
-        var backup = Read(extra, "backup-name") ?? "Backup";
-        var name = string.Concat(backup.Where(c => !char.IsControl(c)).Take(160)).Trim();
-        if (name.Length == 0)
-            name = "Backup";
+        var name = NormalizeBackupName(Read(extra, "backup-name"));
+        string? sizeSummary = null;
+        if (result == "SUCCESS")
+        {
+            var localSize = FormatSize(Field(data, "SizeOfExaminedFiles"));
+            var remoteSize = FormatSize(Field(Field(data, "BackendStatistics"), "KnownFileSize"));
+            sizeSummary = $"Local source: {localSize} · Remote stored: {remoteSize}";
+        }
 
-        return new BackupNotice($"Duplicati backup {status}", name, result, priority, tag);
+        return new BackupNotice($"Duplicati backup {status}", name, result, priority, tag, sizeSummary);
+    }
+
+    public static BackupNotice? FromActivityReport(JsonElement report)
+    {
+        if (!string.Equals(Read(report, "Operation"), "Backup", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Read(report, "Status"), "Started", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var name = NormalizeBackupName(Read(Field(report, "Metadata"), "BackupName"));
+        return new BackupNotice("Duplicati backup started", name, "STARTED", 2, "arrow_forward");
+    }
+
+    private static string FormatSize(JsonElement field)
+    {
+        if (field.ValueKind != JsonValueKind.Number || !field.TryGetInt64(out var bytes) || bytes < 0)
+            return "unavailable";
+
+        decimal size = bytes;
+        var unit = 0;
+        while (size >= 1024 && unit < SizeUnits.Length - 1)
+        {
+            size /= 1024;
+            unit++;
+        }
+
+        return FormattableString.Invariant($"{size:0.##} {SizeUnits[unit]}");
+    }
+
+    private static string NormalizeBackupName(string? backup)
+    {
+        if (backup is null)
+            return "Backup";
+
+        var name = string.Concat(backup.Where(c => !char.IsControl(c)).Take(160)).Trim();
+        return name.Length == 0 ? "Backup" : name;
     }
 
     private static string? Read(JsonElement element, string name) =>

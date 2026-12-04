@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging.Console;
 
 const string activityLogCategory = "DuplicatiBridge.Activity";
@@ -23,7 +24,7 @@ var activityLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger
 var console = new ConsoleConnection(settings, app.Services.GetRequiredService<ILogger<ConsoleConnection>>());
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
-app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpRequest request) =>
+app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpRequest request, IHttpClientFactory clients) =>
 {
     var requestId = request.HttpContext.TraceIdentifier;
     activityLog.LogInformation("Registration attempt ({RequestId}).", requestId);
@@ -40,31 +41,49 @@ app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpReques
     {
         UserName = source.ReportToken
     };
+    var activityUrl = QueryHelpers.AddQueryString(new Uri(settings.PublicUrl, "activity").AbsoluteUri,
+        "token", source.ActivityToken);
     var socketUrl = new UriBuilder(new Uri(settings.PublicUrl, "remotecontrol/connect")) { Scheme = "wss" };
     activityLog.LogInformation("Registration succeeded for {Instance} ({RequestId}).", source.DisplayName, requestId);
+    request.HttpContext.Response.OnCompleted(() => PublishNoticeAsync(clients,
+        "Duplicati instance registered", source.DisplayName, 3, "white_check_mark", CancellationToken.None));
     return Results.Json(new
     {
         jwt = source.SocketToken,
         serverUrl = socketUrl.Uri.AbsoluteUri,
         certificateUrl = new Uri(settings.PublicUrl, "remotecontrol/certificates").AbsoluteUri,
         serverCertificates = new[] { console.GetCertificate() },
-        settings = new Dictionary<string, string> { ["reportingurl"] = reportUrl.Uri.AbsoluteUri }
+        settings = new Dictionary<string, string>
+        {
+            ["reportingurl"] = reportUrl.Uri.AbsoluteUri,
+            ["activityurl"] = activityUrl
+        }
     });
 });
 
 app.MapGet("/remotecontrol/certificates", () => Results.Json(new[] { console.GetCertificate() }));
 app.MapGet("/remotecontrol/connect", console.HandleAsync);
 
-app.MapPost("/reports/{instance?}", async (string? instance, HttpRequest request, IHttpClientFactory clients,
-    CancellationToken cancellationToken) =>
+app.MapPost("/reports/{instance?}", (string? instance, HttpRequest request, IHttpClientFactory clients,
+    CancellationToken cancellationToken) => HandleReportAsync(instance, request, clients, false, cancellationToken));
+app.MapPost("/activity", (HttpRequest request, IHttpClientFactory clients, CancellationToken cancellationToken) =>
+    HandleReportAsync(null, request, clients, true, cancellationToken));
+
+app.Run();
+
+async Task<IResult> HandleReportAsync(string? instance, HttpRequest request, IHttpClientFactory clients,
+    bool isActivity, CancellationToken cancellationToken)
 {
+    var token = request.Query["token"];
     var source = settings.Instances.Values.FirstOrDefault(source =>
         (instance is null || source.DisplayName == instance) &&
-        source.MatchesReport(instance, request.Headers.Authorization, request.Query["token"]));
+        (isActivity ? source.Matches(token, source.ActivityToken) :
+            source.MatchesReport(instance, request.Headers.Authorization, token)));
     if (source is null)
     {
         activityLog.LogWarning("Backup report rejected: invalid report credentials.");
-        request.HttpContext.Response.Headers.WWWAuthenticate = "Basic realm=\"Duplicati reports\"";
+        if (!isActivity)
+            request.HttpContext.Response.Headers.WWWAuthenticate = "Basic realm=\"Duplicati reports\"";
         return Results.Unauthorized();
     }
 
@@ -78,7 +97,7 @@ app.MapPost("/reports/{instance?}", async (string? instance, HttpRequest request
     try
     {
         using var report = await JsonDocument.ParseAsync(request.Body, cancellationToken: cancellationToken);
-        notice = BackupNotice.FromReport(report.RootElement);
+        notice = isActivity ? BackupNotice.FromActivityReport(report.RootElement) : BackupNotice.FromReport(report.RootElement);
     }
     catch (JsonException)
     {
@@ -89,18 +108,31 @@ app.MapPost("/reports/{instance?}", async (string? instance, HttpRequest request
     if (notice is null)
         return Results.NoContent();
 
-    activityLog.Log(notice.LogLevel, "Backup {Outcome} for {Instance} / {BackupName} ({Result}).",
-        notice.Succeeded ? "succeeded" : "failed", source.DisplayName, notice.BackupName, notice.Result);
+    var sizeSummary = notice.SizeSummary;
+    activityLog.Log(notice.LogLevel, "Backup {Outcome} for {Instance} / {BackupName} ({Result}).{SizeDetails}",
+        notice.Outcome, source.DisplayName, notice.BackupName, notice.Result,
+        sizeSummary is null ? "" : $" {sizeSummary}");
 
+    var message = $"{source.DisplayName} · {notice.BackupName}";
+    if (sizeSummary is not null)
+        message += $"\n{sizeSummary}";
+
+    var published = await PublishNoticeAsync(clients, notice.Title, message, notice.Priority, notice.Tag, cancellationToken);
+    return published ? Results.NoContent() : Results.StatusCode(StatusCodes.Status502BadGateway);
+}
+
+async Task<bool> PublishNoticeAsync(IHttpClientFactory clients, string title, string message, int priority, string tag,
+    CancellationToken cancellationToken)
+{
     using var outbound = new HttpRequestMessage(HttpMethod.Post, settings.NtfyUrl)
     {
         Content = JsonContent.Create(new
         {
             topic = settings.NtfyTopic,
-            title = notice.Title,
-            message = $"{source.DisplayName} · {notice.BackupName}",
-            priority = notice.Priority,
-            tags = new[] { notice.Tag }
+            title,
+            message,
+            priority,
+            tags = new[] { tag }
         })
     };
     outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.NtfyToken);
@@ -110,18 +142,15 @@ app.MapPost("/reports/{instance?}", async (string? instance, HttpRequest request
     {
         using var response = await client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.IsSuccessStatusCode)
-            return Results.NoContent();
+            return true;
 
-        activityLog.LogWarning("ntfy returned HTTP {StatusCode} for {Instance} / {BackupName}.",
-            (int)response.StatusCode, source.DisplayName, notice.BackupName);
+        activityLog.LogWarning("ntfy returned HTTP {StatusCode} for {Title} ({Message}).",
+            (int)response.StatusCode, title, message);
     }
     catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
     {
-        activityLog.LogWarning("Publishing to ntfy failed for {Instance} / {BackupName}.",
-            source.DisplayName, notice.BackupName);
+        activityLog.LogWarning("Publishing to ntfy failed for {Title} ({Message}).", title, message);
     }
 
-    return Results.StatusCode(StatusCodes.Status502BadGateway);
-});
-
-app.Run();
+    return false;
+}

@@ -78,6 +78,7 @@ internal sealed class InstanceSettings(string displayName, string token)
     public string DisplayName { get; } = displayName;
     public string EnrollmentToken { get; } = token;
     public string ReportToken { get; } = Derive(token, "duplicati/report");
+    public string ActivityToken { get; } = Derive(token, "duplicati/activity");
     public string SocketToken { get; } = Derive(token, "duplicati/socket");
 
     public static bool Matches(string? supplied, string expected) =>
