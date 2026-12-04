@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,12 +9,13 @@ internal sealed class ConsoleConnection
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly BridgeSettings settings;
-    private readonly ILogger<ConsoleConnection> logger;
+    private readonly ILogger logger;
+    private readonly ConcurrentDictionary<string, bool> settingsAcknowledged = new(StringComparer.Ordinal);
     private readonly string privateKeyPem;
     private readonly string publicKey;
     private readonly string publicKeyHash;
 
-    public ConsoleConnection(BridgeSettings settings, ILogger<ConsoleConnection> logger)
+    public ConsoleConnection(BridgeSettings settings, ILogger logger)
     {
         this.settings = settings;
         this.logger = logger;
@@ -73,9 +75,12 @@ internal sealed class ConsoleConnection
                 return;
 
             var credentials = JsonSerializer.Deserialize<AuthPayload>(payload, Json);
-            if (credentials is null || credentials.ProtocolVersion != 2 ||
-                string.IsNullOrWhiteSpace(credentials.PublicKey) ||
-                !settings.Instances.Values.Any(source => InstanceSettings.Matches(credentials.Token, source.SocketToken)))
+            if (credentials is null || credentials.ProtocolVersion != 2 || string.IsNullOrWhiteSpace(credentials.PublicKey))
+                return;
+
+            var source = settings.Instances.Values.FirstOrDefault(source =>
+                InstanceSettings.Matches(credentials.Token, source.SocketToken));
+            if (source is null)
                 return;
 
             using var clientKey = RSA.Create();
@@ -87,6 +92,23 @@ internal sealed class ConsoleConnection
             await SendEncryptedAsync(socket, new Envelope("server", auth.From, "auth", auth.MessageId, accepted, null),
                 clientKey, cancellationToken);
 
+            if (settingsAcknowledged.TryAdd(source.DisplayName, false))
+                logger.LogInformation("First Console connection since bridge startup for {Instance}.", source.DisplayName);
+
+            string? settingsMessageId = null;
+            if (!settingsAcknowledged[source.DisplayName])
+            {
+                settingsMessageId = Guid.NewGuid().ToString();
+                var update = JsonSerializer.Serialize(new
+                {
+                    command = "updatesettings",
+                    parameters = settings.GetClientSettings(source)
+                }, Json);
+                logger.LogInformation("Sending Console reporting settings to {Instance}.", source.DisplayName);
+                await SendEncryptedAsync(socket, new Envelope("server", auth.From, "control", settingsMessageId, update, null),
+                    clientKey, cancellationToken);
+            }
+
             while (true)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -95,9 +117,24 @@ internal sealed class ConsoleConnection
                 if (message is null)
                     return;
 
-                if (message.Type == "ping" && message.From == auth.From && message.To == "server")
+                if (message.From != auth.From || message.To != "server")
+                    continue;
+
+                if (message.Type == "ping")
                     await SendEncryptedAsync(socket, new Envelope("server", auth.From, "pong", message.MessageId, null, null),
                         clientKey, timeout.Token);
+                else if (message.Type == "control" && settingsMessageId is not null && message.MessageId == settingsMessageId)
+                {
+                    settingsMessageId = null;
+                    var response = message.Payload is null ? null : JsonSerializer.Deserialize<ControlResponse>(message.Payload, Json);
+                    if (response?.Success == true)
+                    {
+                        settingsAcknowledged[source.DisplayName] = true;
+                        logger.LogInformation("Console reporting settings updated for {Instance}.", source.DisplayName);
+                    }
+                    else
+                        logger.LogWarning("Console reporting settings update failed for {Instance}.", source.DisplayName);
+                }
             }
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or CryptographicException
@@ -189,4 +226,5 @@ internal sealed class ConsoleConnection
 
     private sealed record Envelope(string From, string To, string Type, string MessageId, string? Payload, string? ErrorMessage);
     private sealed record AuthPayload(string Token, string PublicKey, int ProtocolVersion);
+    private sealed record ControlResponse(bool Success);
 }

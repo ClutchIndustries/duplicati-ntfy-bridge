@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,6 +7,10 @@ using Microsoft.Extensions.Primitives;
 
 internal sealed class BridgeSettings
 {
+    // Client configuration uses a flat YAML mapping with simple names and scalar values.
+    private static readonly Regex ClientEntry = new(
+        """\A(?<name>[a-z0-9][a-z0-9-]{0,62}):[ \t]+(?<quote>['"]?)(?<token>[a-z0-9_-]+)\k<quote>(?:[ \t]+#.*)?\z""");
+
     public Uri PublicUrl { get; }
     public Uri NtfyUrl { get; }
     public string NtfyTopic { get; }
@@ -15,7 +18,7 @@ internal sealed class BridgeSettings
     public string ConsoleKeyPath { get; }
     public IReadOnlyDictionary<string, InstanceSettings> Instances { get; }
 
-    public BridgeSettings()
+    public BridgeSettings(string contentRootPath)
     {
         PublicUrl = ReadOrigin("BRIDGE_PUBLIC_URL", requireHttps: true);
         NtfyUrl = ReadOrigin("NTFY_URL", requireHttps: false);
@@ -28,32 +31,49 @@ internal sealed class BridgeSettings
             throw new InvalidOperationException("Configure a valid bearer token in NTFY_TOKEN.");
 
         ConsoleKeyPath = Require("BRIDGE_CONSOLE_KEY_PATH");
-        Instances = ReadInstances();
+        Instances = ReadInstances(Path.Combine(contentRootPath, "clients.yml"));
     }
 
-    private static Dictionary<string, InstanceSettings> ReadInstances()
+    public Dictionary<string, string> GetClientSettings(InstanceSettings source)
     {
-        const string prefix = "DUPLICATI_CLIENT_";
+        var reportUrl = new UriBuilder(new Uri(PublicUrl, "reports")) { UserName = source.ReportToken };
+        var activityUrl = QueryHelpers.AddQueryString(new Uri(PublicUrl, "activity").AbsoluteUri,
+            "token", source.ActivityToken);
+
+        return new Dictionary<string, string>
+        {
+            ["reportingurl"] = reportUrl.Uri.AbsoluteUri,
+            ["activityurl"] = activityUrl
+        };
+    }
+
+    private static Dictionary<string, InstanceSettings> ReadInstances(string path)
+    {
         var instances = new Dictionary<string, InstanceSettings>(StringComparer.Ordinal);
         var tokens = new HashSet<string>(StringComparer.Ordinal);
-        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
+        var lineNumber = 0;
+        foreach (var rawLine in File.ReadLines(path))
         {
-            if (variable.Key is not string name || !name.StartsWith(prefix, StringComparison.Ordinal))
+            lineNumber++;
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
                 continue;
 
-            var suffix = name[prefix.Length..];
-            if (!Regex.IsMatch(suffix, @"\A[A-Z0-9][A-Z0-9_]{0,62}\z"))
-                throw new InvalidOperationException("Use 1–63 uppercase letters, digits or underscores after DUPLICATI_CLIENT_, starting with a letter or digit.");
+            var entry = ClientEntry.Match(line);
+            if (!entry.Success)
+                throw new InvalidOperationException($"Invalid client entry in clients.yml at line {lineNumber}. Use a client name followed by its key.");
 
-            if (variable.Value is not string token || !Regex.IsMatch(token, @"\A[0-9a-f]{64}\z") || !tokens.Add(token))
-                throw new InvalidOperationException($"Give {name} a unique 32-byte lowercase hex key.");
+            var name = entry.Groups["name"].Value;
+            var token = entry.Groups["token"].Value;
+            if (!Regex.IsMatch(token, @"\A[0-9a-f]{64}\z") || !tokens.Add(token))
+                throw new InvalidOperationException($"Use a unique 32-byte lowercase hex key in clients.yml at line {lineNumber}.");
 
-            var id = suffix.ToLowerInvariant().Replace('_', '-');
-            instances.Add(id, new InstanceSettings(id, token));
+            if (!instances.TryAdd(name, new InstanceSettings(name, token)))
+                throw new InvalidOperationException($"Duplicate client name in clients.yml at line {lineNumber}.");
         }
 
         if (instances.Count == 0)
-            throw new InvalidOperationException("Configure at least one DUPLICATI_CLIENT_<NAME> environment variable.");
+            throw new InvalidOperationException("Configure at least one client in clients.yml.");
 
         return instances;
     }

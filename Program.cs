@@ -1,6 +1,5 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
-using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging.Console;
 
 const string activityLogCategory = "DuplicatiBridge.Activity";
@@ -15,13 +14,14 @@ builder.Logging.AddFilter((category, level) => level >= LogLevel.Warning ||
     category == activityLogCategory && level == LogLevel.Information);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024 * 1024);
 
-var settings = new BridgeSettings();
+var settings = new BridgeSettings(builder.Environment.ContentRootPath);
 builder.Services.AddHttpClient("ntfy", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 
 var app = builder.Build();
 var activityLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(activityLogCategory);
-var console = new ConsoleConnection(settings, app.Services.GetRequiredService<ILogger<ConsoleConnection>>());
+app.Lifetime.ApplicationStarted.Register(() => activityLog.LogInformation("Duplicati ntfy bridge started."));
+var console = new ConsoleConnection(settings, activityLog);
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
 app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpRequest request, IHttpClientFactory clients) =>
@@ -37,12 +37,6 @@ app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpReques
         return Results.Unauthorized();
     }
 
-    var reportUrl = new UriBuilder(new Uri(settings.PublicUrl, "reports"))
-    {
-        UserName = source.ReportToken
-    };
-    var activityUrl = QueryHelpers.AddQueryString(new Uri(settings.PublicUrl, "activity").AbsoluteUri,
-        "token", source.ActivityToken);
     var socketUrl = new UriBuilder(new Uri(settings.PublicUrl, "remotecontrol/connect")) { Scheme = "wss" };
     activityLog.LogInformation("Registration succeeded for {Instance} ({RequestId}).", source.DisplayName, requestId);
     request.HttpContext.Response.OnCompleted(() => PublishNoticeAsync(clients,
@@ -53,11 +47,7 @@ app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpReques
         serverUrl = socketUrl.Uri.AbsoluteUri,
         certificateUrl = new Uri(settings.PublicUrl, "remotecontrol/certificates").AbsoluteUri,
         serverCertificates = new[] { console.GetCertificate() },
-        settings = new Dictionary<string, string>
-        {
-            ["reportingurl"] = reportUrl.Uri.AbsoluteUri,
-            ["activityurl"] = activityUrl
-        }
+        settings = settings.GetClientSettings(source)
     });
 });
 

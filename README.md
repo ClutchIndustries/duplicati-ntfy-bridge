@@ -16,30 +16,22 @@ The bridge generates its RSA private key as `console.pem` in the `console-key` D
 
 ### Configure client keys
 
-Add one runtime variable named `DUPLICATI_CLIENT_<NAME>` per Duplicati instance. Generate a unique key for each with `openssl rand -hex 32` and paste it as the variable value. The name suffix can be 1–63 uppercase letters, digits, or underscores and starts with a letter or digit. The bridge lowercases the suffix and converts underscores to hyphens, so `DUPLICATI_CLIENT_FILE_SERVER` appears as `file-server` in notifications.
-
-For plain Docker Compose, export the runtime values in the shell and add a pass-through entry for each client under `services.bridge.environment` in `compose.yml` or a Compose override. [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)
-
-```yaml
-services:
-  bridge:
-    environment:
-      DUPLICATI_CLIENT_FILE_SERVER: ${DUPLICATI_CLIENT_FILE_SERVER:?}
-      DUPLICATI_CLIENT_ARCHIVE: ${DUPLICATI_CLIENT_ARCHIVE:?}
-```
+The bridge reads `clients.yml` at startup. Coolify creates it from the inline `content` in the Compose file mount. Replace the demo entry before deploying. Use one `client-name: "key"` entry per instance. Names appear in notifications and must start with a lowercase letter or digit, with up to 63 lowercase letters, digits, and hyphens. Generate each key with `openssl rand -hex 32`. [Coolify file mounts](https://coolify.io/docs/core/persistent-storage/storage-mounts/file-mounts#define-file-mounts-in-docker-compose)
 
 The proxy must forward WebSocket upgrades and omit `Authorization` headers and query strings from request logs because they can contain credentials. If you configure an HTTP health check, use `GET /remotecontrol/certificates` on the container port.
 
 ## Enroll Duplicati
 
-For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. Replace `<api-key>` with the client's key from Coolify or Compose. Applying enrollment settings can remove backup jobs managed by another Console.
+For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. Replace `<api-key>` with the client's key from `clients.yml`. Duplicati replaces Console-managed settings when it applies updates and can remove jobs managed by another Console.
 
 ```text
 https://duplicati.app.clutchfrontier.com/remotecontrol/register?token=<api-key>
 ```
 
+After each bridge start, enrolled clients receive updated reporting URLs when their Console connection reconnects. The bridge retries on a later connection if Duplicati has yet to acknowledge the update. [Duplicati Console settings handler](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/WebserverCore/Services/RemoteControllerHandler.cs#L122-L162)
+
 For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Duplicati to the returned `settings.reportingurl`. That URL puts the report token in the username field with an empty password. Duplicati 2.4.1.2 sends it using HTTP Basic authentication. Clients that lack Basic support can use `https://<bridge>/reports?token=<report-token>`. The bridge derives the report token from the enrollment key. [Duplicati report sender source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/SendHttpMessage.cs#L326-L348)
 
-For backup-start alerts on an already enrolled or manually configured client, set `http-report-status-url` in Duplicati to the returned `settings.activityurl`. Treat this URL as a credential. [Duplicati HTTP status reporting source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/HttpReportStatus.cs#L360-L384)
+For backup-start alerts on a manually configured client, set `http-report-status-url` in Duplicati to the returned `settings.activityurl`. Treat this URL as a credential. [Duplicati HTTP status reporting source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/HttpReportStatus.cs#L360-L384)
 
-Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its variable and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured URLs.
+Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its entry from `clients.yml` and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured URLs.
