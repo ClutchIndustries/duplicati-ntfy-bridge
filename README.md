@@ -4,52 +4,38 @@ Enroll a Duplicati Server or TrayIcon instance through **Connect to Console** to
 
 ## Deploy in Coolify
 
-On the Docker host, create the configuration directory and generate a persistent console key once. Generate a unique token for each Duplicati instance.
+Create a Git-based **Docker Compose** application using `/compose.yml`. Under **Domains**, assign `https://duplicati.app.clutchfrontier.com:8080` to `bridge`. The suffix routes the proxy to container port 8080. Set `BRIDGE_PUBLIC_URL` to the external HTTPS origin if you use a different domain. [Coolify Docker Compose documentation](https://coolify.io/docs/applications/builds/docker-compose)
 
-```bash
-sudo install -d -m 0700 /data/duplicati-ntfy-bridge
-sudo openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-  -out /data/duplicati-ntfy-bridge/console.pem
-openssl rand -hex 32
+Set `NTFY_TOKEN` in Coolify's **Environment Variables** to the access token for an ntfy user with permission to publish to `NTFY_TOPIC`. The ntfy origin and topic are configurable through `NTFY_URL` and `NTFY_TOPIC`. [ntfy access tokens](https://docs.ntfy.sh/config/#access-tokens)
+
+### Console key storage
+
+The bridge generates its RSA private key as `console.pem` in the `console-key` Docker volume on first startup and reuses it on redeploy. Keep the volume when recreating the container. To preserve an existing Console identity when moving to a new volume, restore the original PEM at `BRIDGE_CONSOLE_KEY_PATH` before starting the bridge. Give the container user ownership and mode `0600`. A key previously stored as base64 must be decoded back to PEM when restoring it.
+
+### Configure client keys
+
+Add one runtime variable named `DUPLICATI_CLIENT_<NAME>` per Duplicati instance. Generate a unique key for each with `openssl rand -hex 32` and paste it as the variable value. The name suffix can be 1–63 uppercase letters, digits, or underscores and starts with a letter or digit. The bridge lowercases the suffix and converts underscores to hyphens, so `DUPLICATI_CLIENT_FILE_SERVER` becomes `file-server` in URLs and notifications.
+
+For plain Docker Compose, export the runtime values in the shell and add a pass-through entry for each client under `services.bridge.environment` in `compose.yml` or a Compose override. [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)
+
+```yaml
+services:
+  bridge:
+    environment:
+      DUPLICATI_CLIENT_FILE_SERVER: ${DUPLICATI_CLIENT_FILE_SERVER:?}
+      DUPLICATI_CLIENT_ARCHIVE: ${DUPLICATI_CLIENT_ARCHIVE:?}
 ```
 
-Save `appsettings.Production.json` in the same directory. Add one entry under `Instances` for each Duplicati instance. IDs use lowercase letters, digits and hyphens. Omit `Ntfy.Token` if the topic allows anonymous publishing.
-
-```json
-{
-  "Bridge": {
-    "Instances": {
-      "fileserver": {
-        "DisplayName": "File Server",
-        "Token": "REPLACE_WITH_UNIQUE_HEX_TOKEN"
-      }
-    }
-  },
-  "Ntfy": {
-    "Token": "REPLACE_WITH_NTFY_PUBLISH_TOKEN"
-  }
-}
-```
-
-Grant the container's non-root user read access to both files.
-
-```bash
-sudo chown 1654:1654 /data/duplicati-ntfy-bridge/{console.pem,appsettings.Production.json}
-sudo chmod 0400 /data/duplicati-ntfy-bridge/{console.pem,appsettings.Production.json}
-```
-
-In Coolify, create a Git-based **Docker Compose** application using `/compose.yml`. Under **Domains**, assign `https://duplicati.app.clutchfrontier.com:8080` to the `bridge` service. The `:8080` suffix tells Coolify which internal port to use. Duplicati connects over HTTPS on port 443. Set `NTFY_TOPIC` if you use a topic other than `backup-alerts`, or `BRIDGE_CONFIG_DIR` if you stored the files in a different host directory. Deploy after DNS points to the Coolify proxy. [Coolify Docker Compose documentation](https://coolify.io/docs/applications/builds/docker-compose)
-
-The proxy must forward WebSocket upgrades and omit query strings from request logs because enrollment and report URLs contain credentials. If you configure an HTTP health check, use `GET /remotecontrol/certificates` on the container port.
+The proxy must forward WebSocket upgrades and omit `Authorization` headers and query strings from request logs because they can contain credentials. If you configure an HTTP health check, use `GET /remotecontrol/certificates` on the container port.
 
 ## Enroll Duplicati
 
-For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and enter its enrollment URL. Use a client that applies settings from the registration response. See the [Duplicati 2.4.1.2 registration source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/WebserverCore/Services/RemoteControllerRegistrationService.cs).
+For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. For `DUPLICATI_CLIENT_FILE_SERVER`, replace `<api-key>` with the value you set in Coolify or passed through Compose. Applying enrollment settings can remove backup jobs managed by another Console.
 
 ```text
-https://duplicati.app.clutchfrontier.com/remotecontrol/register/fileserver?token=<fileserver-token>
+https://duplicati.app.clutchfrontier.com/remotecontrol/register/file-server?token=<api-key>
 ```
 
-In Duplicati, leave `send-http-level` at `all` to receive both successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. For an older or already Console-managed client, configure `send-http-json-urls` in its advanced options using the `settings.reportingurl` value from the authenticated enrollment endpoint. Applying enrollment settings can remove backup jobs managed by another Console. See [Duplicati HTTP notifications](https://docs.duplicati.com/monitoring-and-notifications/sending-reports-via-email/sending-http-notifications).
+Duplicati 2.4.1.2 converts the credentials in the provisioned report URL into an HTTP Basic `Authorization` header. For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Duplicati to the returned `settings.reportingurl`. For clients that lack Basic support, use `https://<bridge>/reports/<id>?token=<report-url-password>`. [Duplicati report sender source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/SendHttpMessage.cs#L326-L348)
 
-To revoke access for an instance, remove it from the configuration file and redeploy. To rotate a token, replace it, redeploy, and re-enroll the instance. Duplicati handles retrying a failed HTTP delivery according to its reporting settings, and a retry can produce a duplicate notification.
+Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its variable and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured report URL.

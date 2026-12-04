@@ -5,7 +5,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024 * 1024);
 
-var settings = new BridgeSettings(builder.Configuration);
+var settings = new BridgeSettings();
 builder.Services.AddHttpClient("ntfy", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 
@@ -19,7 +19,11 @@ app.MapPost("/remotecontrol/register/{instance}", (string instance, HttpRequest 
         !source.Matches(request.Query["token"], source.EnrollmentToken))
         return Results.Unauthorized();
 
-    var reportUrl = new Uri(settings.PublicUrl, $"reports/{instance}?token={source.ReportToken}");
+    var reportUrl = new UriBuilder(new Uri(settings.PublicUrl, $"reports/{instance}"))
+    {
+        UserName = instance,
+        Password = source.ReportToken
+    };
     var socketUrl = new UriBuilder(new Uri(settings.PublicUrl, "remotecontrol/connect")) { Scheme = "wss" };
     return Results.Json(new
     {
@@ -27,7 +31,7 @@ app.MapPost("/remotecontrol/register/{instance}", (string instance, HttpRequest 
         serverUrl = socketUrl.Uri.AbsoluteUri,
         certificateUrl = new Uri(settings.PublicUrl, "remotecontrol/certificates").AbsoluteUri,
         serverCertificates = new[] { console.GetCertificate() },
-        settings = new Dictionary<string, string> { ["reportingurl"] = reportUrl.AbsoluteUri }
+        settings = new Dictionary<string, string> { ["reportingurl"] = reportUrl.Uri.AbsoluteUri }
     });
 });
 
@@ -38,8 +42,11 @@ app.MapPost("/reports/{instance}", async (string instance, HttpRequest request, 
     CancellationToken cancellationToken) =>
 {
     if (!settings.Instances.TryGetValue(instance, out var source) ||
-        !source.Matches(request.Query["token"], source.ReportToken))
+        !source.MatchesReport(instance, request.Headers.Authorization, request.Query["token"]))
+    {
+        request.HttpContext.Response.Headers.WWWAuthenticate = "Basic realm=\"Duplicati reports\"";
         return Results.Unauthorized();
+    }
 
     if (!request.HasJsonContentType())
         return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
@@ -69,8 +76,7 @@ app.MapPost("/reports/{instance}", async (string instance, HttpRequest request, 
             tags = new[] { notice.Tag }
         })
     };
-    if (settings.NtfyToken is not null)
-        outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.NtfyToken);
+    outbound.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.NtfyToken);
 
     using var client = clients.CreateClient("ntfy");
     try

@@ -9,6 +9,7 @@ internal sealed class ConsoleConnection
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly BridgeSettings settings;
     private readonly ILogger<ConsoleConnection> logger;
+    private readonly string privateKeyPem;
     private readonly string publicKey;
     private readonly string publicKeyHash;
 
@@ -16,6 +17,7 @@ internal sealed class ConsoleConnection
     {
         this.settings = settings;
         this.logger = logger;
+        privateKeyPem = LoadOrCreatePrivateKey(settings.ConsoleKeyPath);
         using var rsa = OpenPrivateKey();
         // Exporting the private key verifies that the configured PEM contains it.
         var privateKey = rsa.ExportPkcs8PrivateKey();
@@ -105,12 +107,48 @@ internal sealed class ConsoleConnection
         }
     }
 
+    private static string LoadOrCreatePrivateKey(string path)
+    {
+        if (File.Exists(path))
+            return File.ReadAllText(path);
+
+        using var key = RSA.Create(2048);
+        var pem = key.ExportPkcs8PrivateKeyPem();
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Options = FileOptions.WriteThrough
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        try
+        {
+            // Write the complete PEM before publishing it so a restart cannot read a partial key.
+            using (var writer = new StreamWriter(new FileStream(temporaryPath, options)))
+                writer.Write(pem);
+
+            File.Move(temporaryPath, path, overwrite: false);
+            return pem;
+        }
+        catch (IOException) when (File.Exists(path))
+        {
+            return File.ReadAllText(path);
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
+    }
+
     private RSA OpenPrivateKey()
     {
         var key = RSA.Create();
         try
         {
-            key.ImportFromPem(settings.ConsoleKeyPem);
+            key.ImportFromPem(privateKeyPem);
             return key;
         }
         catch
