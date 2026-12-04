@@ -1,0 +1,26 @@
+services:
+  bridge:
+    build:
+      context: .
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Bridge__PublicUrl: https://duplicati.app.clutchfrontier.com
+      Bridge__ConsoleKeyFile: /run/secrets/console.pem
+      Ntfy__Url: https://ntfy.app.clutchfrontier.com
+      Ntfy__Topic: ${NTFY_TOPIC:-backup-alerts}
+    volumes:
+      - type: bind
+        source: ${BRIDGE_CONFIG_DIR:-/data/duplicati-ntfy-bridge}/console.pem
+        target: /run/secrets/console.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BRIDGE_CONFIG_DIR:-/data/duplicati-ntfy-bridge}/appsettings.Production.json
+        target: /app/appsettings.Production.json
+        read_only: true
+        bind:
+          create_host_path: false
