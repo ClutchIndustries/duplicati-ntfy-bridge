@@ -1,8 +1,17 @@
 using System.Text.Json;
 
-internal sealed record BackupNotice(string Title, string Message, int Priority, string Tag)
+internal sealed record BackupNotice(string Title, string BackupName, string Result, int Priority, string Tag)
 {
-    public static BackupNotice? FromReport(JsonElement report, string source)
+    public bool Succeeded => Result is "SUCCESS" or "WARNING";
+
+    public LogLevel LogLevel => Result switch
+    {
+        "SUCCESS" => LogLevel.Information,
+        "ERROR" or "FATAL" => LogLevel.Error,
+        _ => LogLevel.Warning
+    };
+
+    public static BackupNotice? FromReport(JsonElement report)
     {
         var data = Field(report, "Data");
         var extra = Field(report, "Extra");
@@ -13,9 +22,9 @@ internal sealed record BackupNotice(string Title, string Message, int Priority, 
         var exception = Field(report, "Exception");
         var fatal = exception.ValueKind == JsonValueKind.Object ||
             exception.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(exception.GetString());
-        var result = fatal ? "Fatal" : Read(extra, "ParsedResult") ?? Read(data, "ParsedResult");
+        var result = fatal ? "FATAL" : (Read(extra, "ParsedResult") ?? Read(data, "ParsedResult"))?.Trim().ToUpperInvariant();
 
-        var (status, priority, tag) = result?.Trim().ToUpperInvariant() switch
+        var (status, priority, tag) = result switch
         {
             "SUCCESS" => ("completed", 3, "white_check_mark"),
             "WARNING" => ("completed with warnings", 4, "warning"),
@@ -29,7 +38,7 @@ internal sealed record BackupNotice(string Title, string Message, int Priority, 
         if (name.Length == 0)
             name = "Backup";
 
-        return new BackupNotice($"Duplicati backup {status}", $"{source} · {name}", priority, tag);
+        return new BackupNotice($"Duplicati backup {status}", name, result, priority, tag);
     }
 
     private static string? Read(JsonElement element, string name) =>

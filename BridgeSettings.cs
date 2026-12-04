@@ -87,7 +87,7 @@ internal sealed class InstanceSettings(string displayName, string token)
     public bool Matches(StringValues supplied, string expected) =>
         supplied.Count == 1 && Matches(supplied[0], expected);
 
-    public bool MatchesReport(string instance, StringValues authorization, StringValues queryToken)
+    public bool MatchesReport(string? instance, StringValues authorization, StringValues queryToken)
     {
         if (authorization.Count == 0)
             return Matches(queryToken, ReportToken);
@@ -96,7 +96,8 @@ internal sealed class InstanceSettings(string displayName, string token)
             !header.Scheme.Equals("Basic", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var expected = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{instance}:{ReportToken}"));
+        var credentials = instance is null ? $"{ReportToken}:" : $"{instance}:{ReportToken}";
+        var expected = Convert.ToBase64String(Encoding.ASCII.GetBytes(credentials));
         return Matches(header.Parameter, expected);
     }
 

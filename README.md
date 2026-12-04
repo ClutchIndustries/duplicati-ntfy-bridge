@@ -14,7 +14,7 @@ The bridge generates its RSA private key as `console.pem` in the `console-key` D
 
 ### Configure client keys
 
-Add one runtime variable named `DUPLICATI_CLIENT_<NAME>` per Duplicati instance. Generate a unique key for each with `openssl rand -hex 32` and paste it as the variable value. The name suffix can be 1–63 uppercase letters, digits, or underscores and starts with a letter or digit. The bridge lowercases the suffix and converts underscores to hyphens, so `DUPLICATI_CLIENT_FILE_SERVER` becomes `file-server` in URLs and notifications.
+Add one runtime variable named `DUPLICATI_CLIENT_<NAME>` per Duplicati instance. Generate a unique key for each with `openssl rand -hex 32` and paste it as the variable value. The name suffix can be 1–63 uppercase letters, digits, or underscores and starts with a letter or digit. The bridge lowercases the suffix and converts underscores to hyphens, so `DUPLICATI_CLIENT_FILE_SERVER` appears as `file-server` in notifications.
 
 For plain Docker Compose, export the runtime values in the shell and add a pass-through entry for each client under `services.bridge.environment` in `compose.yml` or a Compose override. [Docker Compose environment variables](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)
 
@@ -30,12 +30,12 @@ The proxy must forward WebSocket upgrades and omit `Authorization` headers and q
 
 ## Enroll Duplicati
 
-For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. For `DUPLICATI_CLIENT_FILE_SERVER`, replace `<api-key>` with the value you set in Coolify or passed through Compose. Applying enrollment settings can remove backup jobs managed by another Console.
+For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. Replace `<api-key>` with the client's key from Coolify or Compose. Applying enrollment settings can remove backup jobs managed by another Console.
 
 ```text
-https://duplicati.app.clutchfrontier.com/remotecontrol/register/file-server?token=<api-key>
+https://duplicati.app.clutchfrontier.com/remotecontrol/register?token=<api-key>
 ```
 
-Duplicati 2.4.1.2 converts the credentials in the provisioned report URL into an HTTP Basic `Authorization` header. For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Duplicati to the returned `settings.reportingurl`. For clients that lack Basic support, use `https://<bridge>/reports/<id>?token=<report-url-password>`. [Duplicati report sender source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/SendHttpMessage.cs#L326-L348)
+For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Duplicati to the returned `settings.reportingurl`. That URL puts the report token in the username field with an empty password. Duplicati 2.4.1.2 sends it using HTTP Basic authentication. Clients that lack Basic support can use `https://<bridge>/reports?token=<report-token>`. The bridge derives the report token from the enrollment key. [Duplicati report sender source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/SendHttpMessage.cs#L326-L348)
 
 Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its variable and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured report URL.
