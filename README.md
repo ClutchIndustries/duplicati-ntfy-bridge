@@ -6,9 +6,9 @@ Backup starts also appear in the bridge's console log. Successful backups includ
 
 ## Deploy in Coolify
 
-Create a Git-based **Docker Compose** application using `/compose.yml`. Under **Domains**, assign `https://duplicati.app.clutchfrontier.com:8080` to `bridge`. The suffix routes the proxy to container port 8080. Set `BRIDGE_PUBLIC_URL` to the external HTTPS origin if you use a different domain. [Coolify Docker Compose documentation](https://coolify.io/docs/applications/builds/docker-compose)
+Create a Git-based **Docker Compose** application using `/compose.yml`. Under **Domains**, assign your bridge domain with `:8080` appended, as in `https://duplicati.example.com:8080`. The suffix routes the proxy to container port 8080. Set `BRIDGE_PUBLIC_URL` to the external HTTPS origin. [Coolify Docker Compose documentation](https://coolify.io/docs/applications/builds/docker-compose)
 
-Set `NTFY_TOKEN` in Coolify's **Environment Variables** to the access token for an ntfy user with permission to publish to `NTFY_TOPIC`. The ntfy origin and topic are configurable through `NTFY_URL` and `NTFY_TOPIC`. [ntfy access tokens](https://docs.ntfy.sh/config/#access-tokens)
+In Coolify's **Environment Variables**, set `NTFY_URL` to your ntfy server origin and `NTFY_TOKEN` to an access token with permission to publish to `NTFY_TOPIC`. [ntfy access tokens](https://docs.ntfy.sh/config/#access-tokens)
 
 ### Console key storage
 
@@ -33,10 +33,10 @@ The proxy must forward WebSocket upgrades and omit `Authorization` headers and q
 
 ## Enroll Duplicati
 
-For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. Replace `<api-key>` with the client's key from `clients.yml`. Duplicati replaces Console-managed settings when it applies updates and can remove jobs managed by another Console.
+For an instance with locally managed backup jobs, open Duplicati's **Settings → Connect to Console** and paste the enrollment URL. Use your bridge domain and replace `<api-key>` with the client's key from `clients.yml`. Duplicati replaces Console-managed settings when it applies updates and can remove jobs managed by another Console.
 
 ```text
-https://duplicati.app.clutchfrontier.com/remotecontrol/register?token=<api-key>
+https://duplicati.example.com/remotecontrol/register?token=<api-key>
 ```
 
 After each bridge start, enrolled clients receive updated reporting URLs when their Console connection reconnects. The bridge retries on a later connection if Duplicati has yet to acknowledge the update. [Duplicati Console settings handler](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/WebserverCore/Services/RemoteControllerHandler.cs#L122-L162)

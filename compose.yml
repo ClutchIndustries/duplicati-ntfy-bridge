@@ -6,10 +6,9 @@ services:
     expose:
       - "8080"
     environment:
-      ASPNETCORE_ENVIRONMENT: Production
-      BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL:-https://duplicati.app.clutchfrontier.com}
+      BRIDGE_PUBLIC_URL: ${BRIDGE_PUBLIC_URL:-https://duplicati.example.com}
       BRIDGE_CONSOLE_KEY_PATH: /var/lib/duplicati-ntfy-bridge/console.pem
-      NTFY_URL: ${NTFY_URL:-https://ntfy.app.clutchfrontier.com}
+      NTFY_URL: ${NTFY_URL:-https://ntfy.example.com}
       NTFY_TOPIC: ${NTFY_TOPIC:-backup-alerts}
       NTFY_TOKEN: ${NTFY_TOKEN:?}
     volumes:
