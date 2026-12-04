@@ -18,7 +18,16 @@ The bridge generates its RSA private key as `console.pem` in the `console-key` D
 
 Use the Coolify terminal to create or edit `/app/config/clients.yml` in the writable `client-config` volume. The bridge logs detected changes and reloads the file automatically. If the file is missing or invalid, the bridge stays running and registration, backup reporting, and new Console connections return HTTP 503 with the configuration error until it is corrected. Keep `/remotecontrol/certificates` as the container health check. [Coolify volume mounts](https://coolify.io/docs/core/persistent-storage/storage-mounts/volume-mounts)
 
-Use one `client-name: "key"` entry per instance. Names appear in notifications and must start with a lowercase letter or digit, with up to 63 lowercase letters, digits, and hyphens. Generate each key with `openssl rand -hex 32`.
+List each instance under `clients`. Names appear in notifications and must start with a lowercase letter or digit, with up to 63 lowercase letters, digits, and hyphens. Generate each `key` with `openssl rand -hex 32`.
+
+```yaml
+clients:
+  file-server:
+    key: "replace-with-a-64-character-lowercase-hex-key"
+    local-password: 'replace-with-a-unique-password'
+```
+
+`local-password` is optional and sets the client's local web UI password. Quote passwords with special characters and keep the file private. Duplicati must allow remote API control for this update. The bridge applies it on the first connection after bridge startup and whenever a new password is loaded for a connected client. A successful update signs out existing web UI sessions. Removing the field leaves the client's current password in place. [Duplicati password handling](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/WebserverCore/Services/Settings/SettingsService.cs#L104-L113)
 
 The proxy must forward WebSocket upgrades and omit `Authorization` headers and query strings from request logs because they can contain credentials. If you configure an HTTP health check, use `GET /remotecontrol/certificates` on the container port.
 

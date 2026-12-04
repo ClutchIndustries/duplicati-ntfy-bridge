@@ -13,6 +13,8 @@ internal sealed class ConsoleConnection
     private readonly ClientStatusPage clientStatus;
     private readonly ILogger logger;
     private readonly ConcurrentDictionary<string, string> settingsAcknowledged = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> passwordsAcknowledged = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> passwordUpdatesInFlight = new(StringComparer.Ordinal);
     private readonly string privateKeyPem;
     private readonly string publicKey;
     private readonly string publicKeyHash;
@@ -63,6 +65,8 @@ internal sealed class ConsoleConnection
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         using var serverKey = OpenPrivateKey();
         var cancellationToken = context.RequestAborted;
+        RSA? passwordReplyKey = null;
+        PasswordUpdate? pendingPassword = null;
         try
         {
             var welcome = new Envelope("server", "client", "welcome", Guid.NewGuid().ToString(),
@@ -91,7 +95,8 @@ internal sealed class ConsoleConnection
             if (credentials is null || credentials.ProtocolVersion != 2 || string.IsNullOrWhiteSpace(credentials.PublicKey))
                 return;
 
-            var source = clientsConfig.Current.Instances?.Values.FirstOrDefault(source =>
+            configuration = clientsConfig.Current;
+            var source = configuration.Instances?.Values.FirstOrDefault(source =>
                 InstanceSettings.Matches(credentials.Token, source.SocketToken));
             if (source is null)
                 return;
@@ -122,16 +127,45 @@ internal sealed class ConsoleConnection
                     clientKey, cancellationToken);
             }
 
+            string? attemptedPassword = null;
+            await SendPasswordIfNeededAsync(source, cancellationToken);
+
             while (true)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromMinutes(5));
-                var message = await ReceiveAsync(socket, serverKey, buffer, timeout.Token);
-                if (message is null)
-                    return;
+                var receive = ReceiveAsync(socket, serverKey, buffer, timeout.Token);
+                try
+                {
+                    while (await Task.WhenAny(receive, configuration.Changed) != receive)
+                    {
+                        configuration = clientsConfig.Current;
+                        var updated = configuration.Instances?.GetValueOrDefault(source.DisplayName);
+                        if (updated is null || updated.SocketToken != source.SocketToken)
+                            return;
 
-                var configuredSource = clientsConfig.Current.Instances?.GetValueOrDefault(source.DisplayName);
-                if (configuredSource?.SocketToken != source.SocketToken)
+                        if (socket.State == WebSocketState.Open)
+                            await SendPasswordIfNeededAsync(updated, timeout.Token);
+                    }
+                }
+                finally
+                {
+                    if (!receive.IsCompleted)
+                        timeout.Cancel();
+                    await ((Task)receive).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+
+                var message = await receive;
+                if (message is null)
+                {
+                    if (socket.State == WebSocketState.CloseReceived)
+                        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token);
+                    return;
+                }
+
+                configuration = clientsConfig.Current;
+                var configuredSource = configuration.Instances?.GetValueOrDefault(source.DisplayName);
+                if (configuredSource is null || configuredSource.SocketToken != source.SocketToken)
                 {
                     await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Client configuration changed.", timeout.Token);
                     return;
@@ -158,12 +192,108 @@ internal sealed class ConsoleConnection
                     else
                         logger.LogWarning("Console reporting settings update failed for {Instance}.", source.DisplayName);
                 }
+                else if (message.Type == "command" && pendingPassword is { } update && message.MessageId == update.MessageId)
+                {
+                    var statusCode = ReadPasswordResponse(message.Payload, passwordReplyKey!, update.MessageId);
+                    if (statusCode is >= 200 and < 300)
+                    {
+                        passwordsAcknowledged[update.Client] = update.Version;
+                        logger.LogInformation("Local web UI password updated for {Instance}.", update.Client);
+                    }
+                    else if (statusCode is { } code)
+                        logger.LogWarning("Local web UI password update failed for {Instance} (HTTP {StatusCode}).", update.Client, code);
+                    else
+                        logger.LogWarning("Local web UI password update failed for {Instance}: invalid encrypted response.", update.Client);
+
+                    passwordUpdatesInFlight.TryRemove(update.Client, out _);
+                    pendingPassword = null;
+                }
+
+                await SendPasswordIfNeededAsync(configuredSource, timeout.Token);
+            }
+
+            async ValueTask SendPasswordIfNeededAsync(InstanceSettings client, CancellationToken token)
+            {
+                if (client.LocalPassword is not { } password || client.LocalPasswordVersion is not { } version)
+                {
+                    attemptedPassword = null;
+                    passwordsAcknowledged.TryRemove(client.DisplayName, out _);
+                    return;
+                }
+
+                if (pendingPassword is not null || attemptedPassword == version ||
+                    passwordsAcknowledged.GetValueOrDefault(client.DisplayName) == version ||
+                    !passwordUpdatesInFlight.TryAdd(client.DisplayName, 0))
+                    return;
+
+                var messageId = Guid.NewGuid().ToString();
+                pendingPassword = new PasswordUpdate(client.DisplayName, messageId, version);
+                if (passwordsAcknowledged.GetValueOrDefault(client.DisplayName) == version)
+                {
+                    passwordUpdatesInFlight.TryRemove(client.DisplayName, out _);
+                    pendingPassword = null;
+                    return;
+                }
+
+                attemptedPassword = version;
+                passwordReplyKey ??= RSA.Create(2048);
+                var payload = CreatePasswordRequest(password, messageId, clientKey, passwordReplyKey);
+                logger.LogInformation("Sending local web UI password update to {Instance}.", client.DisplayName);
+                await SendEncryptedAsync(socket, new Envelope("server", auth.From, "command", messageId, payload, null),
+                    clientKey, token);
             }
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or CryptographicException
             or JsonException or ArgumentException or FormatException)
         {
             logger.LogDebug("Duplicati console connection ended ({ExceptionType}).", ex.GetType().Name);
+        }
+        finally
+        {
+            if (pendingPassword is { } update)
+                passwordUpdatesInFlight.TryRemove(update.Client, out _);
+            passwordReplyKey?.Dispose();
+        }
+    }
+
+    private static string CreatePasswordRequest(string password, string messageId, RSA clientKey, RSA replyKey)
+    {
+        var key = replyKey.ExportParameters(includePrivateParameters: false);
+        var request = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            messageId,
+            replyKey = new
+            {
+                kty = "RSA",
+                n = WebEncoders.Base64UrlEncode(key.Modulus!),
+                e = WebEncoders.Base64UrlEncode(key.Exponent!)
+            },
+            request = new
+            {
+                method = "PUT",
+                path = "/api/v1/serversetting/server-passphrase",
+                body = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(password)),
+                headers = new Dictionary<string, string> { ["Content-Type"] = "application/json" }
+            }
+        }, Json);
+
+        return JsonSerializer.Serialize(new { v = 2, jwe = ConsoleEncryption.EncryptCommand(request, clientKey) }, Json);
+    }
+
+    private static int? ReadPasswordResponse(string? payload, RSA replyKey, string messageId)
+    {
+        try
+        {
+            var wrapper = payload is null ? null : JsonSerializer.Deserialize<CommandPayload>(payload, Json);
+            if (wrapper is not { V: 2, Jwe: { } jwe })
+                return null;
+
+            var response = JsonSerializer.Deserialize<CommandResponse>(ConsoleEncryption.DecryptCommand(jwe, replyKey, wrapper.Zip), Json);
+            return response?.MessageId == messageId ? response.Response?.StatusCode : null;
+        }
+        catch (Exception ex) when (ex is JsonException or CryptographicException or ArgumentException or FormatException or InvalidDataException)
+        {
+            return null;
         }
     }
 
@@ -225,10 +355,7 @@ internal sealed class ConsoleConnection
         {
             var frame = await socket.ReceiveAsync(buffer.AsMemory(count), token);
             if (frame.MessageType == WebSocketMessageType.Close)
-            {
-                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, token);
                 return null;
-            }
 
             if (frame.MessageType != WebSocketMessageType.Text)
                 return null;
@@ -250,4 +377,8 @@ internal sealed class ConsoleConnection
     private sealed record Envelope(string From, string To, string Type, string MessageId, string? Payload, string? ErrorMessage);
     private sealed record AuthPayload(string Token, string PublicKey, int ProtocolVersion);
     private sealed record ControlResponse(bool Success);
+    private sealed record PasswordUpdate(string Client, string MessageId, string Version);
+    private sealed record CommandPayload(int V, string? Jwe, string? Zip);
+    private sealed record CommandResponse(string? MessageId, CommandResult? Response);
+    private sealed record CommandResult(int StatusCode);
 }
