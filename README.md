@@ -16,7 +16,9 @@ The bridge generates its RSA private key as `console.pem` in the `console-key` D
 
 ### Configure client keys
 
-The bridge reads `clients.yml` at startup. Coolify creates it from the inline `content` in the Compose file mount. Replace the demo entry before deploying. Use one `client-name: "key"` entry per instance. Names appear in notifications and must start with a lowercase letter or digit, with up to 63 lowercase letters, digits, and hyphens. Generate each key with `openssl rand -hex 32`. [Coolify file mounts](https://coolify.io/docs/core/persistent-storage/storage-mounts/file-mounts#define-file-mounts-in-docker-compose)
+Use the Coolify terminal to create or edit `/app/config/clients.yml` in the writable `client-config` volume. The bridge logs detected changes and reloads the file automatically. If the file is missing or invalid, the bridge stays running and registration, backup reporting, and new Console connections return HTTP 503 with the configuration error until it is corrected. Keep `/remotecontrol/certificates` as the container health check. [Coolify volume mounts](https://coolify.io/docs/core/persistent-storage/storage-mounts/volume-mounts)
+
+Use one `client-name: "key"` entry per instance. Names appear in notifications and must start with a lowercase letter or digit, with up to 63 lowercase letters, digits, and hyphens. Generate each key with `openssl rand -hex 32`.
 
 The proxy must forward WebSocket upgrades and omit `Authorization` headers and query strings from request logs because they can contain credentials. If you configure an HTTP health check, use `GET /remotecontrol/certificates` on the container port.
 
@@ -34,4 +36,4 @@ For manual setup, POST to the enrollment URL and set `send-http-json-urls` in Du
 
 For backup-start alerts on a manually configured client, set `http-report-status-url` in Duplicati to the returned `settings.activityurl`. Treat this URL as a credential. [Duplicati HTTP status reporting source](https://github.com/duplicati/duplicati/blob/v2.4.1.2_stable_2026-11-30/Duplicati/Library/Modules/Builtin/HttpReportStatus.cs#L360-L384)
 
-Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its entry from `clients.yml` and redeploy. To rotate its key, replace the value, redeploy, and re-enroll the client or replace its manually configured URLs.
+Leave `send-http-level` at `all` to receive successful and failed reports. Subscribe to the ntfy topic and run a backup to confirm delivery. To revoke a client, remove its entry from `clients.yml`. To rotate its key, replace the value and re-enroll the client or replace its manually configured URLs.

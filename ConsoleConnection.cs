@@ -9,15 +9,17 @@ internal sealed class ConsoleConnection
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly BridgeSettings settings;
+    private readonly ClientConfiguration clientsConfig;
     private readonly ILogger logger;
-    private readonly ConcurrentDictionary<string, bool> settingsAcknowledged = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> settingsAcknowledged = new(StringComparer.Ordinal);
     private readonly string privateKeyPem;
     private readonly string publicKey;
     private readonly string publicKeyHash;
 
-    public ConsoleConnection(BridgeSettings settings, ILogger logger)
+    public ConsoleConnection(BridgeSettings settings, ClientConfiguration clientsConfig, ILogger logger)
     {
         this.settings = settings;
+        this.clientsConfig = clientsConfig;
         this.logger = logger;
         privateKeyPem = LoadOrCreatePrivateKey(settings.ConsoleKeyPath);
         using var rsa = OpenPrivateKey();
@@ -41,6 +43,14 @@ internal sealed class ConsoleConnection
 
     public async Task HandleAsync(HttpContext context)
     {
+        var configuration = clientsConfig.Current;
+        if (configuration.Instances is null)
+        {
+            await Results.Problem(detail: configuration.Error, statusCode: StatusCodes.Status503ServiceUnavailable)
+                .ExecuteAsync(context);
+            return;
+        }
+
         if (!context.WebSockets.IsWebSocketRequest)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -78,7 +88,7 @@ internal sealed class ConsoleConnection
             if (credentials is null || credentials.ProtocolVersion != 2 || string.IsNullOrWhiteSpace(credentials.PublicKey))
                 return;
 
-            var source = settings.Instances.Values.FirstOrDefault(source =>
+            var source = clientsConfig.Current.Instances?.Values.FirstOrDefault(source =>
                 InstanceSettings.Matches(credentials.Token, source.SocketToken));
             if (source is null)
                 return;
@@ -92,11 +102,11 @@ internal sealed class ConsoleConnection
             await SendEncryptedAsync(socket, new Envelope("server", auth.From, "auth", auth.MessageId, accepted, null),
                 clientKey, cancellationToken);
 
-            if (settingsAcknowledged.TryAdd(source.DisplayName, false))
+            if (settingsAcknowledged.TryAdd(source.DisplayName, ""))
                 logger.LogInformation("First Console connection since bridge startup for {Instance}.", source.DisplayName);
 
             string? settingsMessageId = null;
-            if (!settingsAcknowledged[source.DisplayName])
+            if (settingsAcknowledged[source.DisplayName] != source.SocketToken)
             {
                 settingsMessageId = Guid.NewGuid().ToString();
                 var update = JsonSerializer.Serialize(new
@@ -117,6 +127,13 @@ internal sealed class ConsoleConnection
                 if (message is null)
                     return;
 
+                var configuredSource = clientsConfig.Current.Instances?.GetValueOrDefault(source.DisplayName);
+                if (configuredSource?.SocketToken != source.SocketToken)
+                {
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Client configuration changed.", timeout.Token);
+                    return;
+                }
+
                 if (message.From != auth.From || message.To != "server")
                     continue;
 
@@ -129,7 +146,7 @@ internal sealed class ConsoleConnection
                     var response = message.Payload is null ? null : JsonSerializer.Deserialize<ControlResponse>(message.Payload, Json);
                     if (response?.Success == true)
                     {
-                        settingsAcknowledged[source.DisplayName] = true;
+                        settingsAcknowledged[source.DisplayName] = source.SocketToken;
                         logger.LogInformation("Console reporting settings updated for {Instance}.", source.DisplayName);
                     }
                     else

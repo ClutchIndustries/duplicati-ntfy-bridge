@@ -10,7 +10,7 @@ RUN dotnet publish DuplicatiNtfyBridge.csproj --configuration Release --no-resto
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=build /out ./
-RUN install -d -m 0700 -o "$APP_UID" /var/lib/duplicati-ntfy-bridge
+RUN install -d -m 0700 -o "$APP_UID" /var/lib/duplicati-ntfy-bridge /app/config
 
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080

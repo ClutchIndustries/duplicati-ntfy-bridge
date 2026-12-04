@@ -14,12 +14,8 @@ services:
       NTFY_TOKEN: ${NTFY_TOKEN:?}
     volumes:
       - console-key:/var/lib/duplicati-ntfy-bridge
-      - type: bind
-        source: ./clients.yml
-        target: /app/clients.yml
-        read_only: true
-        content: |
-          demo-client: "changeme-demo-client-key"
+      - client-config:/app/config
 
 volumes:
   console-key:
+  client-config:

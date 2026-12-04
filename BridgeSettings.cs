@@ -7,18 +7,13 @@ using Microsoft.Extensions.Primitives;
 
 internal sealed class BridgeSettings
 {
-    // Client configuration uses a flat YAML mapping with simple names and scalar values.
-    private static readonly Regex ClientEntry = new(
-        """\A(?<name>[a-z0-9][a-z0-9-]{0,62}):[ \t]+(?<quote>['"]?)(?<token>[a-z0-9_-]+)\k<quote>(?:[ \t]+#.*)?\z""");
-
     public Uri PublicUrl { get; }
     public Uri NtfyUrl { get; }
     public string NtfyTopic { get; }
     public string NtfyToken { get; }
     public string ConsoleKeyPath { get; }
-    public IReadOnlyDictionary<string, InstanceSettings> Instances { get; }
 
-    public BridgeSettings(string contentRootPath)
+    public BridgeSettings()
     {
         PublicUrl = ReadOrigin("BRIDGE_PUBLIC_URL", requireHttps: true);
         NtfyUrl = ReadOrigin("NTFY_URL", requireHttps: false);
@@ -31,7 +26,6 @@ internal sealed class BridgeSettings
             throw new InvalidOperationException("Configure a valid bearer token in NTFY_TOKEN.");
 
         ConsoleKeyPath = Require("BRIDGE_CONSOLE_KEY_PATH");
-        Instances = ReadInstances(Path.Combine(contentRootPath, "clients.yml"));
     }
 
     public Dictionary<string, string> GetClientSettings(InstanceSettings source)
@@ -45,37 +39,6 @@ internal sealed class BridgeSettings
             ["reportingurl"] = reportUrl.Uri.AbsoluteUri,
             ["activityurl"] = activityUrl
         };
-    }
-
-    private static Dictionary<string, InstanceSettings> ReadInstances(string path)
-    {
-        var instances = new Dictionary<string, InstanceSettings>(StringComparer.Ordinal);
-        var tokens = new HashSet<string>(StringComparer.Ordinal);
-        var lineNumber = 0;
-        foreach (var rawLine in File.ReadLines(path))
-        {
-            lineNumber++;
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
-                continue;
-
-            var entry = ClientEntry.Match(line);
-            if (!entry.Success)
-                throw new InvalidOperationException($"Invalid client entry in clients.yml at line {lineNumber}. Use a client name followed by its key.");
-
-            var name = entry.Groups["name"].Value;
-            var token = entry.Groups["token"].Value;
-            if (!Regex.IsMatch(token, @"\A[0-9a-f]{64}\z") || !tokens.Add(token))
-                throw new InvalidOperationException($"Use a unique 32-byte lowercase hex key in clients.yml at line {lineNumber}.");
-
-            if (!instances.TryAdd(name, new InstanceSettings(name, token)))
-                throw new InvalidOperationException($"Duplicate client name in clients.yml at line {lineNumber}.");
-        }
-
-        if (instances.Count == 0)
-            throw new InvalidOperationException("Configure at least one client in clients.yml.");
-
-        return instances;
     }
 
     private static string Require(string key) =>

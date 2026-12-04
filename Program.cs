@@ -14,21 +14,29 @@ builder.Logging.AddFilter((category, level) => level >= LogLevel.Warning ||
     category == activityLogCategory && level == LogLevel.Information);
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024 * 1024);
 
-var settings = new BridgeSettings(builder.Environment.ContentRootPath);
+var settings = new BridgeSettings();
+builder.Services.AddSingleton(services => new ClientConfiguration(builder.Environment.ContentRootPath,
+    services.GetRequiredService<ILoggerFactory>().CreateLogger(activityLogCategory)));
+builder.Services.AddHostedService(services => services.GetRequiredService<ClientConfiguration>());
 builder.Services.AddHttpClient("ntfy", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 
 var app = builder.Build();
 var activityLog = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(activityLogCategory);
+var clientsConfig = app.Services.GetRequiredService<ClientConfiguration>();
 app.Lifetime.ApplicationStarted.Register(() => activityLog.LogInformation("Duplicati ntfy bridge started."));
-var console = new ConsoleConnection(settings, activityLog);
+var console = new ConsoleConnection(settings, clientsConfig, activityLog);
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
 app.MapPost("/remotecontrol/register/{instance?}", (string? instance, HttpRequest request, IHttpClientFactory clients) =>
 {
     var requestId = request.HttpContext.TraceIdentifier;
     activityLog.LogInformation("Registration attempt ({RequestId}).", requestId);
-    var source = settings.Instances.Values.FirstOrDefault(source =>
+    var configuration = clientsConfig.Current;
+    if (configuration.Instances is not { } instances)
+        return Results.Problem(detail: configuration.Error, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    var source = instances.Values.FirstOrDefault(source =>
         (instance is null || source.DisplayName == instance) &&
         source.Matches(request.Query["token"], source.EnrollmentToken));
     if (source is null)
@@ -64,8 +72,12 @@ app.Run();
 async Task<IResult> HandleReportAsync(string? instance, HttpRequest request, IHttpClientFactory clients,
     bool isActivity, CancellationToken cancellationToken)
 {
+    var configuration = clientsConfig.Current;
+    if (configuration.Instances is not { } instances)
+        return Results.Problem(detail: configuration.Error, statusCode: StatusCodes.Status503ServiceUnavailable);
+
     var token = request.Query["token"];
-    var source = settings.Instances.Values.FirstOrDefault(source =>
+    var source = instances.Values.FirstOrDefault(source =>
         (instance is null || source.DisplayName == instance) &&
         (isActivity ? source.Matches(token, source.ActivityToken) :
             source.MatchesReport(instance, request.Headers.Authorization, token)));
